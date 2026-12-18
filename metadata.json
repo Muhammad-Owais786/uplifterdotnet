@@ -1,0 +1,8 @@
+{
+  "name": ".NET UPLIFTER",
+  "description": "Verification-first legacy .NET modernization workbench with RAG, AI code conversion, and LoRA fine-tuning dataset builder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
