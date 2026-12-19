@@ -24,25 +24,26 @@ export function createMigrationPlan(
       sequence: 1,
       name: "Capture baseline",
       owner: "engine",
-      acceptance: "Legacy restore/build/test results are recorded before modification.",
+      acceptance: "Legacy restore/build/test status is recorded before modification (or SDK absence is reported).",
     },
     {
       sequence: 2,
       name: "Review assessment blockers",
       owner: "engine+human",
-      acceptance: "Every blocker has a disposition; unsupported projects are not converted.",
+      acceptance: "Every blocker has a disposition; unsupported projects (e.g. Web Forms/WCF) are blocked honestly.",
     },
     {
       sequence: 3,
-      name: "Apply deterministic transformations",
+      name: "Apply deterministic & AI-assisted transformations",
       owner: "engine",
-      acceptance: "Only supported project models are changed; all changes are diffable.",
+      acceptance:
+        "Migrate projects in bottom-up topological dependency order, convert SDK-style csproj, packages.config, MVC/Web API, config, and static assets.",
     },
     {
       sequence: 4,
-      name: "Validate target",
+      name: "Validate target & bounded compiler repair",
       owner: "engine",
-      acceptance: "Target restore/build succeeds and no new tests fail relative to baseline.",
+      acceptance: "Run real dotnet restore/build/test (when SDK is installed) and bounded RAG repair; never fake success.",
     },
     {
       sequence: 5,
@@ -58,29 +59,46 @@ export function createMigrationPlan(
     },
   ];
 
+  const hasWeb = assessment.detected_app_models.some(
+    (m) => m === "aspnet_mvc" || m === "aspnet_web_api" || m === "aspnet_core" || m === "razor_pages",
+  );
+  if (hasWeb) {
+    baseTasks.splice(3, 0, {
+      sequence: 4,
+      name: "Review web hosting, routing, auth & static assets",
+      owner: "human",
+      acceptance: "Verify Program.cs middleware, endpoints, session/auth wiring, Razor views, and wwwroot assets.",
+    });
+  }
+
   if (assessment.entity_framework_usage) {
     baseTasks.splice(4, 0, {
-      sequence: 4,
+      sequence: 5,
       name: "Review EF provider and behavioral differences",
       owner: "human",
-      acceptance: "EF6-to-EF-Core mapping, queries, transactions and migrations are reviewed.",
+      acceptance: "EF6-to-EF Core DbContext, ModelBuilder, queries, transactions, and migrations are reviewed.",
     });
   }
 
   if (assessment.business_logic_findings.length > 0) {
     baseTasks.splice(4, 0, {
-      sequence: 4,
+      sequence: 5,
       name: "Review business-logic behavior",
       owner: "human",
       acceptance:
-        "Payroll, tax, attendance, financial, invoice, entitlement, or reporting behavior is covered by characterization tests and human review.",
+        "Domain calculations and business workflows are covered by characterization tests and human review.",
     });
   }
 
-  const projectFiles = assessment.projects.map((p) => p.path);
-  const allFiles = Array.from(new Set([...projectFiles, ...assessment.solution_files])).sort();
+  const orderedProjectFiles = assessment.dependency_graph?.topological_order?.length
+    ? assessment.dependency_graph.topological_order
+    : assessment.projects.map((p) => p.path);
+  const allFiles = Array.from(new Set([...orderedProjectFiles, ...assessment.solution_files]));
   const blockerFiles = Array.from(new Set(assessment.blockers.map((b) => b.path || "."))).sort();
   const bizFiles = Array.from(new Set(assessment.business_logic_findings.map((b) => b.path))).sort();
+  const webFiles = assessment.projects
+    .filter((p) => ["aspnet_mvc", "aspnet_web_api", "aspnet_core"].includes(p.app_model))
+    .map((p) => p.path);
 
   const taskDetails: Record<
     string,
@@ -94,28 +112,35 @@ export function createMigrationPlan(
   > = {
     "Capture baseline": {
       affected: allFiles,
-      expected: "Record unchanged restore/build/test evidence without modifying source.",
+      expected: "Record unchanged baseline restore/build/test status before modifying any file.",
       risk: "low",
       automated: true,
       manual: false,
     },
     "Review assessment blockers": {
       affected: blockerFiles,
-      expected: "Resolve or explicitly accept each blocker before any conversion.",
+      expected: "Resolve unsupported cases (Web Forms, WCF, COM) before any automated run.",
       risk: "high",
       automated: false,
       manual: true,
     },
-    "Apply deterministic transformations": {
-      affected: projectFiles,
-      expected: "Rewrite only supported project files and deterministic API references.",
+    "Apply deterministic & AI-assisted transformations": {
+      affected: orderedProjectFiles,
+      expected: `Process in dependency order (${orderedProjectFiles.join(" → ") || "none"}); rewrite project files, packages, hosting, and namespaces.`,
       risk: "medium",
       automated: assessment.automation_level === "automated",
       manual: assessment.automation_level !== "automated",
     },
+    "Review web hosting, routing, auth & static assets": {
+      affected: webFiles,
+      expected: "Confirm Program.cs, appsettings.json, controller routes, Session/Auth, and wwwroot static files.",
+      risk: "medium",
+      automated: false,
+      manual: true,
+    },
     "Review EF provider and behavioral differences": {
-      affected: projectFiles,
-      expected: "Review EF mappings, queries, transactions, and provider behavior.",
+      affected: orderedProjectFiles,
+      expected: "Review EF mappings, queries, transactions, and provider behavior without production writes.",
       risk: "high",
       automated: false,
       manual: true,
@@ -127,9 +152,9 @@ export function createMigrationPlan(
       automated: false,
       manual: true,
     },
-    "Validate target": {
+    "Validate target & bounded compiler repair": {
       affected: allFiles,
-      expected: "Restore/build/test the transformed target and compare failures with baseline.",
+      expected: "Run dotnet restore/build/test when SDK is present and repair bounded compiler errors; report unverified if SDK absent.",
       risk: "medium",
       automated: true,
       manual: false,
@@ -175,6 +200,7 @@ export function createMigrationPlan(
     risk_accepted: riskAccepted,
     automation_level: assessment.automation_level,
     recommended_action: assessment.recommended_action,
+    migration_order: orderedProjectFiles,
     tasks,
     human_approval_required: true,
     production_database_writes_allowed: false,

@@ -1,0 +1,12 @@
+{
+  "id": "dotnet-lift/dotnet-lift-qlora",
+  "title": ".NET Lift QLoRA Fine-Tuning",
+  "code_file": "dotnet_lift_qlora.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "dataset_sources": [],
+  "kernel_sources": []
+}

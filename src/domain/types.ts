@@ -14,7 +14,7 @@ export type RunStatus =
 
 export type StageStatus = "pending" | "running" | "passed" | "blocked" | "failed" | "skipped";
 
-export type GateStatus = "passed" | "failed" | "blocked" | "warning" | "skipped";
+export type GateStatus = "passed" | "failed" | "blocked" | "warning" | "skipped" | "unverified";
 
 export interface PackageReference {
   name: string;
@@ -26,17 +26,51 @@ export interface ProjectInventory {
   path: string;
   name: string;
   target_framework: string;
+  target_frameworks?: string[];
+  framework_family?: "net_framework" | "net_core" | "net_modern" | "unknown";
   output_type: string;
   app_model: string;
   sdk_style: boolean;
   packages: PackageReference[];
   project_references: string[];
+  resolved_project_references?: string[];
   assembly_references: string[];
   custom_imports: string[];
   com_references: string[];
   loose_binaries: string[];
   sql_usage: boolean;
   entity_framework_usage: boolean;
+  has_global_asax?: boolean;
+  has_web_config?: boolean;
+  has_app_config?: boolean;
+  has_startup?: boolean;
+  has_program_cs?: boolean;
+  auth_patterns?: string[];
+  razor_views?: string[];
+  static_assets?: string[];
+}
+
+export interface DependencyNode {
+  id: string;
+  name: string;
+  app_model: string;
+  target_framework: string;
+  sdk_style: boolean;
+  package_count: number;
+}
+
+export interface DependencyEdge {
+  from: string;
+  to: string;
+  kind: "project_reference" | "package";
+  detail?: string;
+}
+
+export interface DependencyGraph {
+  nodes: DependencyNode[];
+  edges: DependencyEdge[];
+  topological_order: string[];
+  cycles: string[][];
 }
 
 export interface Finding {
@@ -52,11 +86,61 @@ export interface BusinessLogicFinding {
   keyword: string;
 }
 
+export interface ArchitecturePatternMatch {
+  pattern: string;
+  confidence: "high" | "medium";
+  evidence: string[];
+}
+
+export interface ArchitectureReport {
+  primary_style:
+    | "Clean Architecture"
+    | "Onion Architecture"
+    | "Layered (N-Tier)"
+    | "Modular Monolith"
+    | "Monolithic MVC / Web"
+    | "Class Library / Package";
+  detected_patterns: ArchitecturePatternMatch[];
+  layers: string[];
+  domain_boundaries: string[];
+  preservation_rules: string[];
+}
+
+export interface DependencyVulnerability {
+  id: string;
+  severity: "high" | "medium" | "low";
+  summary: string;
+  fixed_in: string;
+}
+
+export interface DependencyReportEntry {
+  project: string;
+  package: string;
+  current_version: string;
+  recommended_version: string | null;
+  replacement: string | null;
+  action: "keep" | "replace" | "remove" | "review";
+  supported_on_target: boolean;
+  note: string;
+  vulnerabilities: DependencyVulnerability[];
+}
+
+export interface ChangeManifestEntry {
+  path: string;
+  change_type: "modified" | "created" | "relocated" | "removed";
+  category: "csproj" | "csharp_ast" | "razor" | "config" | "static_asset" | "startup" | "report" | "rule_engine";
+  summary: string;
+  applied_transforms: string[];
+}
+
 export interface SourceAssessment {
   projects: ProjectInventory[];
   source_files: number;
   solution_files: string[];
   detected_app_models: string[];
+  source_frameworks: string[];
+  dependency_graph: DependencyGraph;
+  architecture: ArchitectureReport;
   sql_usage: boolean;
   entity_framework_usage: boolean;
   blockers: Finding[];

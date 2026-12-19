@@ -1,4 +1,5 @@
 import { PACKAGE_CATALOG_DATA, type PackageCatalogEntry } from "../data/catalogData.js";
+import type { DependencyVulnerability } from "../domain/types.js";
 
 export interface PackageRecommendation {
   name: string;
@@ -6,8 +7,9 @@ export interface PackageRecommendation {
   supported?: boolean;
   recommended_version?: string | null;
   replacement?: string | null;
-  action: "keep" | "replace" | "review";
+  action: "keep" | "replace" | "remove" | "review";
   note: string;
+  vulnerabilities: DependencyVulnerability[];
 }
 
 export class CompatibilityCatalog {
@@ -37,18 +39,32 @@ export class CompatibilityCatalog {
         known: false,
         action: "review",
         note: "Package is not in the local catalog. Restore/build validation is required.",
+        vulnerabilities: [],
       };
     }
     const supported = (entry.supported_targets ?? []).includes(target);
     const replacement = entry.replacement ?? null;
+    const action = entry.action_hint
+      ? entry.action_hint
+      : replacement
+        ? "replace"
+        : supported
+          ? "keep"
+          : "review";
     return {
       name: entry.name,
       known: true,
       supported,
       recommended_version: entry.recommended ?? null,
       replacement,
-      action: replacement ? "replace" : supported ? "keep" : "review",
+      action,
       note: entry.note ?? "",
+      vulnerabilities: entry.vulnerabilities ?? [],
     };
+  }
+
+  getVulnerabilities(pkgName: string, _currentVersion?: string): DependencyVulnerability[] {
+    const entry = this.lookup(pkgName);
+    return entry?.vulnerabilities ?? [];
   }
 }

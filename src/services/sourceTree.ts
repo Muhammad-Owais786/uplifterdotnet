@@ -63,6 +63,32 @@ export function loadDirectoryToTree(rootDir: string): FileTree {
   return tree;
 }
 
+function validateArchivePath(rawInput: string, isDir: boolean): string | null {
+  const rawName = rawInput.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!rawName && isDir) return null;
+  if (!rawName || rawName.includes("\0") || rawName.startsWith("/") || rawName.includes(":")) {
+    throw new Error("ZIP archive contains an unsafe path.");
+  }
+  const parts = rawName.split("/").filter(Boolean);
+  if (parts.includes("..") || parts.includes(".")) {
+    throw new Error("ZIP archive contains a path-traversal entry.");
+  }
+  for (const part of parts) {
+    const normalized = part.replace(/[ .]+$/, "").toUpperCase();
+    const stem = normalized.split(".")[0];
+    if (
+      !part ||
+      WINDOWS_RESERVED.has(normalized) ||
+      WINDOWS_RESERVED.has(stem) ||
+      part.endsWith(" ") ||
+      part.endsWith(".")
+    ) {
+      throw new Error("ZIP archive contains an invalid Windows path.");
+    }
+  }
+  return parts.join("/");
+}
+
 export function extractZipToTree(zipBuffer: Buffer): FileTree {
   if (!zipBuffer || zipBuffer.length === 0) {
     throw new Error("ZIP upload is empty.");
@@ -88,28 +114,17 @@ export function extractZipToTree(zipBuffer: Buffer): FileTree {
   let totalExtracted = 0;
 
   for (const entry of entries) {
-    const rawName = entry.entryName.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (!rawName && entry.isDirectory) continue;
-    if (!rawName || rawName.includes("\0") || rawName.startsWith("/") || rawName.includes(":")) {
-      throw new Error("ZIP archive contains an unsafe path.");
-    }
-    const parts = rawName.split("/").filter(Boolean);
-    if (parts.includes("..")) {
-      throw new Error("ZIP archive contains a path-traversal entry.");
-    }
-    for (const part of parts) {
-      const normalized = part.replace(/[ .]+$/, "").toUpperCase();
-      if (!part || WINDOWS_RESERVED.has(normalized) || part.endsWith(" ") || part.endsWith(".")) {
-        throw new Error("ZIP archive contains an invalid Windows path.");
-      }
-    }
+    const rawHeaderName = entry.rawEntryName ? entry.rawEntryName.toString("utf-8") : entry.entryName;
+    validateArchivePath(rawHeaderName, entry.isDirectory);
+    const relPath = validateArchivePath(entry.entryName, entry.isDirectory);
+    if (!relPath) continue;
+
     const attrMode = (entry.header.attr >>> 16) & 0xf000;
     if (attrMode === 0xa000 || (entry.header.flags & 0x1) !== 0) {
       throw new Error("ZIP archive contains a symlink or encrypted entry.");
     }
     if (entry.isDirectory) continue;
 
-    const relPath = parts.join("/");
     const key = relPath.toLowerCase();
     if (seen.has(key)) {
       throw new Error("ZIP archive contains duplicate file paths.");
@@ -122,6 +137,9 @@ export function extractZipToTree(zipBuffer: Buffer): FileTree {
         throw new Error("ZIP archive has an unsafe compression ratio.");
       }
     }
+    if (entry.header.size > MAX_UPLOAD_EXTRACTED_BYTES) {
+      throw new Error("ZIP archive exceeds the extracted-size limit.");
+    }
 
     const data = entry.getData();
     totalExtracted += data.length;
@@ -132,4 +150,17 @@ export function extractZipToTree(zipBuffer: Buffer): FileTree {
   }
 
   return tree;
+}
+
+export function packTreeToZip(tree: FileTree, rootPrefix = ""): Buffer {
+  const zip = new AdmZip();
+  const cleanPrefix = rootPrefix ? rootPrefix.replace(/^\/+|\/+$/g, "") + "/" : "";
+  const sortedPaths = Array.from(tree.keys()).sort((a, b) => a.localeCompare(b));
+  for (const filePath of sortedPaths) {
+    if (filePath.includes("..") || filePath.startsWith("/")) continue;
+    const buf = tree.get(filePath);
+    if (!buf) continue;
+    zip.addFile(`${cleanPrefix}${filePath}`, buf);
+  }
+  return zip.toBuffer();
 }

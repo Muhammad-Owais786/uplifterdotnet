@@ -4,8 +4,8 @@
   --ok: #12804a; --ok-bg: #e6f5ec; --warn: #a15c00; --warn-bg: #fff3dc;
   --bad: #b42318; --bad-bg: #fde8e6; --info: #1d5fd1; --info-bg: #e7f0ff;
   --side: #161a26; --side-text: #aab1c3; --side-active: #252b3d; --shadow: 0 1px 2px rgba(16,24,40,.06);
-  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
-  --sans: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --sans: "Plus Jakarta Sans", "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
 }
 [data-theme="dark"] {
   --bg: #0f121a; --panel: #171b27; --panel-2: #1c2130; --border: #2a3042; --text: #e6e9f0;
@@ -52,7 +52,14 @@ main { overflow: auto; padding: 24px 28px 48px; }
 .grid { display: grid; gap: 16px; } .g2 { grid-template-columns: 1fr 1fr; } .g3 { grid-template-columns: repeat(3, 1fr); }
 .g6 { grid-template-columns: repeat(6, 1fr); }
 .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
-.stat .n { font-size: 26px; font-weight: 700; line-height: 1.1; } .stat .l { color: var(--muted); font-size: 12px; }
+.stat .n { font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; } .stat .l { color: var(--muted); font-size: 12px; }
+.g4 { grid-template-columns: repeat(4, 1fr); }
+.kpi-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.kpi-card .k { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 4px; }
+.kpi-card .v { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.upload-progress { margin-top: 10px; }
+.upload-progress .bar { height: 7px; }
+@media (max-width: 900px) { .g4 { grid-template-columns: 1fr 1fr; } }
 .btn { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 7px 14px;
   font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
 .btn:hover:not(:disabled) { background: var(--panel-2); border-color: var(--muted); }

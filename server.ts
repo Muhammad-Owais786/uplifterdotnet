@@ -7,11 +7,20 @@ import express from "express";
 import multer from "multer";
 import { TARGET_FRAMEWORKS, getTarget } from "./src/domain/targetPolicy.js";
 import type { MigrationRunRecord, ProjectRecord, SqlInspectionRecord } from "./src/domain/types.js";
-import { modernizeCodeWithAi } from "./src/services/aiMigrator.js";
+import {
+  type AiProviderMode,
+  checkAiProvidersHealth,
+  modernizeCodeWithAi,
+} from "./src/services/aiMigrator.js";
 import { DatasetStore } from "./src/services/datasetStore.js";
+import { isTargetSdkInstalled, probeDotnetToolchain } from "./src/services/dotnetValidator.js";
 import { MigrationOrchestrator } from "./src/services/orchestrator.js";
 import { assessProject } from "./src/services/preflight.js";
-import { KNOWLEDGE_BASE, retrieveMigrationContext } from "./src/services/ragKnowledge.js";
+import {
+  type RagSourceCategory,
+  ragStore,
+  retrieveMigrationContext,
+} from "./src/services/ragKnowledge.js";
 import { extractZipToTree, isIgnoredPath, loadDirectoryToTree } from "./src/services/sourceTree.js";
 import {
   BASE_MODELS,
@@ -28,7 +37,7 @@ function resolveAssetDir(name: string): string {
   return path.join(__dirname, "..", name);
 }
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.APP_PORT || process.env.PORT || 3000);
 const DEFAULT_TENANT = process.env.DEFAULT_TENANT || "dev";
 const EXECUTION_MODE = process.env.EXECUTION_MODE || "development";
 const APP_VERSION = "0.1.0";
@@ -94,22 +103,29 @@ function serializeRun(run: MigrationRunRecord, includeRelations = false): Record
   return base;
 }
 
-function getToolchainStatus() {
+async function getToolchainStatus() {
+  const probe = await probeDotnetToolchain();
   const targets: Record<string, unknown> = {};
   for (const t of TARGET_FRAMEWORKS) {
     targets[t.moniker] = {
-      sdk_available: false,
+      sdk_available: isTargetSdkInstalled(probe.sdks, t.moniker),
       policy_supported: t.supported,
       requires_risk_acceptance: t.requires_risk_acceptance,
     };
   }
-  const limitations = [
-    "The .NET SDK is not installed in this Node.js runtime; compiler/test gates run in simulated mode while scanning, conversion, and diffing are fully active.",
+  const limitations: string[] = [];
+  if (!probe.dotnet_available) {
+    limitations.push(
+      "The .NET SDK is not installed in this Node.js runtime; migrations package transformed ZIPs and report compiler status honestly as UNVERIFIED until run against a .NET 10 SDK.",
+    );
+  }
+  limitations.push(
     "Local execution is not a container sandbox. Run only authorized projects with restricted credentials and network access.",
-  ];
+  );
   return {
-    dotnet_available: false,
-    sdks: [],
+    dotnet_available: probe.dotnet_available,
+    dotnet_cli: probe.dotnet_cli,
+    sdks: probe.sdks.map((s) => s.version),
     targets,
     limitations,
   };
@@ -125,8 +141,9 @@ app.get("/ready", (_req, res) => {
 });
 
 // System & Providers
-app.get("/system/status", (_req, res) => {
-  const toolchain = getToolchainStatus();
+app.get("/system/status", async (_req, res) => {
+  const toolchain = await getToolchainStatus();
+  const aiHealth = await checkAiProvidersHealth();
   res.json({
     api: {
       status: "ok",
@@ -139,11 +156,13 @@ app.get("/system/status", (_req, res) => {
       mode: "in-process",
     },
     toolchain,
+    ai_providers: aiHealth,
     limitations: toolchain.limitations,
   });
 });
 
-app.get("/providers", (_req, res) => {
+app.get("/providers", async (_req, res) => {
+  const [toolchain, aiHealth] = await Promise.all([getToolchainStatus(), checkAiProvidersHealth()]);
   res.json({
     native: [
       {
@@ -151,60 +170,57 @@ app.get("/providers", (_req, res) => {
         name: "Uplifter deterministic engine",
         status: "available",
         available: true,
-        note: "Local scanning, planning, supported conversion, diffing, and artifacts.",
+        note: "Local scanning, dependency graph, planning, SDK/MVC/WebAPI conversion, diffing, and migrated ZIP packaging.",
         configured: true,
       },
       {
         id: "dotnet-sdk",
         name: ".NET SDK / MSBuild",
-        status: "unavailable",
-        available: false,
-        note: "Not installed in Node.js preview container; validation gates run in simulated mode.",
-        configured: false,
+        status: toolchain.dotnet_available ? "available" : "unavailable",
+        available: toolchain.dotnet_available,
+        note: toolchain.dotnet_available
+          ? `Installed SDKs: ${toolchain.sdks.join(", ")}`
+          : "Not installed in Node.js preview container; validation gates honestly report unverified_no_sdk.",
+        configured: toolchain.dotnet_available,
+      },
+      {
+        id: "local-qlora-adapter",
+        name: "Own Fine-Tuned QLoRA Adapter (OpenAI-compatible)",
+        status: aiHealth.local_adapter.status,
+        available: aiHealth.local_adapter.available,
+        note: aiHealth.local_adapter.available
+          ? `Healthy endpoint at ${aiHealth.local_adapter.base_url} (${aiHealth.local_adapter.model})`
+          : "Primary OpenAI-compatible adapter endpoint not running/configured (set LOCAL_LLM_BASE_URL).",
+        configured: aiHealth.local_adapter.configured,
       },
     ],
     external: [
       {
-        id: "openai",
-        name: "OpenAI API",
-        status: process.env.OPENAI_API_KEY ? "configuration_detected" : "not_configured",
-        available: false,
-        note: "No authorized adapter is enabled. Source code is never sent automatically.",
-        configured: Boolean(process.env.OPENAI_API_KEY),
+        id: "gemini",
+        name: "Google Gemini API (Optional Fallback)",
+        status: aiHealth.gemini_fallback.available ? "available" : "not_configured",
+        available: aiHealth.gemini_fallback.available,
+        note: aiHealth.gemini_fallback.note,
+        configured: aiHealth.gemini_fallback.configured,
       },
       {
-        id: "gemini",
-        name: "Google Gemini API",
-        status: process.env.GEMINI_API_KEY ? "available" : "not_configured",
-        available: Boolean(process.env.GEMINI_API_KEY),
-        note: "Server-side AI modernization endpoint (/ai/modernize) grounded by local .NET migration RAG.",
-        configured: Boolean(process.env.GEMINI_API_KEY),
+        id: "groq",
+        name: "Groq OpenAI-compatible API (Optional Fallback)",
+        status: aiHealth.groq_fallback.available ? "available" : "not_configured",
+        available: aiHealth.groq_fallback.available,
+        note: aiHealth.groq_fallback.note,
+        configured: aiHealth.groq_fallback.configured,
       },
       {
         id: "copilot",
         name: "GitHub Copilot modernization",
         status: "external_workflow",
         available: false,
-        note: "Use Microsoft's documented upgrade assistance inside an authorized IDE.",
-        configured: false,
-      },
-      {
-        id: "aws-transform",
-        name: "AWS Transform for .NET",
-        status: "external_service",
-        available: false,
-        note: "Separate AWS service; no direct Uplifter integration is enabled.",
-        configured: false,
-      },
-      {
-        id: "try-convert",
-        name: "try-convert",
-        status: "external_cli",
-        available: false,
-        note: "Not bundled. The deterministic engine does not invoke third-party converters.",
+        note: "Microsoft's documented successor to Upgrade Assistant inside an authorized IDE.",
         configured: false,
       },
     ],
+    cloud_fallback_enabled: aiHealth.cloud_fallback_enabled,
     consent_required: true,
     source_code_sent: false,
   });
@@ -671,6 +687,24 @@ app.post("/runs/:runId/reject", (req, res) => {
   res.json(serializeRun(run));
 });
 
+app.post("/runs/:runId/rollback", (req, res) => {
+  const { tenant_id, actor } = getPrincipal(req);
+  const run = store.runs.get(req.params.runId);
+  if (!run || run.tenant_id !== tenant_id) {
+    res.status(404).json({ detail: "Migration run not found" });
+    return;
+  }
+  run.status = "cancelled";
+  run.result_summary = {
+    ...(run.result_summary || {}),
+    rolled_back: true,
+    rolled_back_at: new Date().toISOString(),
+  };
+  store.recordAudit(tenant_id, actor, "run.rolled_back", "migration_run", run.id);
+  store.addRunEvent(run, "warning", `Run rolled back by ${actor}; original project source remains untouched.`);
+  res.json(serializeRun(run, true));
+});
+
 // SQL Inspections
 app.post("/projects/:projectId/sql-inspections", (req, res) => {
   const { tenant_id, actor } = getPrincipal(req);
@@ -776,9 +810,14 @@ app.get("/projects/:projectId/files", (req, res) => {
   res.json({ project_id: project.id, files });
 });
 
-// RAG Knowledge Base
+// RAG Knowledge Base (Multi-source ingestion, hybrid search & evaluation)
 app.get("/rag/documents", (_req, res) => {
-  res.json({ count: KNOWLEDGE_BASE.length, documents: KNOWLEDGE_BASE });
+  const docs = ragStore.list();
+  res.json({
+    count: docs.length,
+    documents: docs,
+    last_ingest_report: ragStore.lastIngestReport,
+  });
 });
 
 app.post("/rag/search", (req, res) => {
@@ -790,7 +829,31 @@ app.post("/rag/search", (req, res) => {
   res.json({ query, source_version: sourceVersion, target_version: targetVersion, matches });
 });
 
-// Server-side Gemini AI Code Modernization
+app.post("/rag/ingest", async (req, res) => {
+  const { tenant_id, actor } = getPrincipal(req);
+  const sources = Array.isArray(req.body?.sources)
+    ? (req.body.sources as RagSourceCategory[])
+    : undefined;
+  try {
+    const report = await ragStore.ingestFromSources(sources);
+    store.recordAudit(tenant_id, actor, "rag.ingested", "rag_index", "default", {
+      added: report.added,
+      updated: report.updated,
+      skipped_duplicates: report.skipped_duplicates,
+      stripped_injection_lines: report.stripped_injection_lines,
+    });
+    res.json({ total_documents: ragStore.list().length, report });
+  } catch (err) {
+    res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get("/rag/evaluate", (req, res) => {
+  const k = Math.max(1, Math.min(Number(req.query.k || 3), 10));
+  res.json(ragStore.evaluate(k));
+});
+
+// Server-side AI Code Modernization (Primary Local QLoRA Adapter + Explicit Optional Gemini Fallback)
 app.post("/ai/modernize", async (req, res) => {
   const { tenant_id, actor } = getPrincipal(req);
   const sourceCode = String(req.body?.source_code || "");
@@ -798,6 +861,17 @@ app.post("/ai/modernize", async (req, res) => {
   const targetVersion = String(req.body?.target_version || "net10.0");
   const task = req.body?.task ? String(req.body.task) : undefined;
   const filePath = req.body?.file_path ? String(req.body.file_path) : undefined;
+  const provider = (["auto", "local", "gemini", "groq"].includes(String(req.body?.provider))
+    ? String(req.body.provider)
+    : "local") as AiProviderMode;
+  const allowGeminiFallback =
+    typeof req.body?.allow_gemini_fallback === "boolean"
+      ? req.body.allow_gemini_fallback
+      : undefined;
+  const allowCloudFallback =
+    typeof req.body?.allow_cloud_fallback === "boolean"
+      ? req.body.allow_cloud_fallback
+      : allowGeminiFallback;
 
   if (!sourceCode.trim()) {
     res.status(422).json({ detail: "source_code is required" });
@@ -811,10 +885,15 @@ app.post("/ai/modernize", async (req, res) => {
       target_version: targetVersion,
       task,
       file_path: filePath,
+      provider,
+      allow_gemini_fallback: allowGeminiFallback,
+      allow_cloud_fallback: allowCloudFallback,
     });
     store.recordAudit(tenant_id, actor, "ai.modernized", "code_snippet", filePath || "snippet", {
       source_version: sourceVersion,
       target_version: targetVersion,
+      provider_used: result.provider_used,
+      fallback_used: result.fallback_used,
       model: result.model,
       rag_docs: result.rag_context.map((d) => d.id),
     });
@@ -831,8 +910,13 @@ app.get("/dataset/examples", (req, res) => {
   const split = req.query.split ? String(req.query.split) : "all";
   res.json({
     stats: datasetStore.stats(),
+    validation: datasetStore.validateSplits(),
     examples: datasetStore.list(split),
   });
+});
+
+app.get("/dataset/validate", (_req, res) => {
+  res.json(datasetStore.validateSplits());
 });
 
 app.post("/dataset/examples", (req, res) => {
@@ -840,6 +924,9 @@ app.post("/dataset/examples", (req, res) => {
   const {
     split = "train",
     project_group = "custom-project",
+    source_repo = "custom",
+    license = "Apache-2.0 / Custom",
+    category = "migration_pair",
     source_version = "net48",
     target_version = "net10.0",
     task,
@@ -859,24 +946,31 @@ app.post("/dataset/examples", (req, res) => {
     return;
   }
 
-  const created = datasetStore.add({
-    split,
-    project_group: String(project_group),
-    source_version: String(source_version),
-    target_version: String(target_version),
-    task: String(task),
-    dependencies: Array.isArray(dependencies) ? dependencies.map(String) : [],
-    old_code: String(old_code),
-    new_code: String(new_code),
-    explanation: String(explanation),
-    verified: Boolean(verified),
-  });
-  store.recordAudit(tenant_id, actor, "dataset.example_added", "dataset_example", created.id, {
-    split,
-    source_version,
-    target_version,
-  });
-  res.status(201).json(created);
+  try {
+    const created = datasetStore.add({
+      split,
+      project_group: String(project_group),
+      source_repo: String(source_repo),
+      license: String(license),
+      category: category === "compiler_error_fix" ? "compiler_error_fix" : "migration_pair",
+      source_version: String(source_version),
+      target_version: String(target_version),
+      task: String(task),
+      dependencies: Array.isArray(dependencies) ? dependencies.map(String) : [],
+      old_code: String(old_code),
+      new_code: String(new_code),
+      explanation: String(explanation),
+      verified: Boolean(verified),
+    });
+    store.recordAudit(tenant_id, actor, "dataset.example_added", "dataset_example", created.id, {
+      split,
+      source_version,
+      target_version,
+    });
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(422).json({ detail: (err as Error).message });
+  }
 });
 
 app.delete("/dataset/examples/:id", (req, res) => {
@@ -901,12 +995,16 @@ app.get("/dataset/export", (req, res) => {
 });
 
 // LoRA Fine-Tuning & Evaluation Toolkit
-app.get("/training/config", (_req, res) => {
+app.get("/training/config", async (_req, res) => {
+  const aiHealth = await checkAiProvidersHealth();
   res.json({
     base_models: BASE_MODELS,
     lora: LORA_CONFIG,
     dataset_stats: datasetStore.stats(),
-    rag_chunks: KNOWLEDGE_BASE.length,
+    dataset_validation: datasetStore.validateSplits(),
+    rag_chunks: ragStore.list().length,
+    kaggle_training_status: "ready_not_executed_no_gpu",
+    ai_providers: aiHealth,
     evaluation_metrics: [
       { name: "Build Success Rate", purpose: "Percentage of modernized projects passing dotnet build" },
       { name: "Test Pass Rate", purpose: "Percentage of tests passing without regressions" },
@@ -915,7 +1013,15 @@ app.get("/training/config", (_req, res) => {
       { name: "Migration Success Rate", purpose: "End-to-end automated migrations approved" },
       { name: "Execution Time", purpose: "Latency per project/file modernization" },
     ],
-    scripts: ["requirements.txt", "prepare_dataset.py", "train_lora.py", "evaluate.py"],
+    scripts: [
+      "requirements.txt",
+      "prepare_dataset.py",
+      "validate_dataset.py",
+      "train_qlora.py",
+      "evaluate_model.py",
+      "export_model.py",
+      "inference_server.py",
+    ],
   });
 });
 

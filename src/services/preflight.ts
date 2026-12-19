@@ -1,3 +1,4 @@
+import { SUPPORT_MATRIX } from "../domain/targetPolicy.js";
 import type { ProjectRecord, SourceAssessment, TargetFramework } from "../domain/types.js";
 import type { CompatibilityCatalog } from "./compatibility.js";
 import { createMigrationPlan } from "./planner.js";
@@ -5,29 +6,33 @@ import { assessSourceTree } from "./scanner.js";
 import type { FileTree } from "./sourceTree.js";
 
 const TECHNOLOGIES: Record<string, [string, string, string]> = {
-  class_library: ["Class library", "automated", "Supported deterministic project conversion."],
-  console: ["Console application", "automated", "Supported deterministic project conversion."],
+  class_library: ["Class library", "automated", "Supported deterministic + AI-assisted SDK-style conversion."],
+  console: ["Console application", "automated", "Supported deterministic + AI-assisted SDK-style conversion."],
   aspnet_mvc: [
-    "ASP.NET MVC 5",
-    "assessment_only",
-    "Requires an ASP.NET Core hosting and UI migration plan.",
+    "ASP.NET MVC (3/4/5)",
+    "automated",
+    "Automated SDK/Program.cs/Controller/Config/wwwroot scaffolding with mandatory runtime/auth review.",
   ],
   aspnet_web_api: [
-    "ASP.NET Web API",
-    "assessment_only",
-    "Requires endpoint, routing, and compatibility review.",
+    "ASP.NET Web API 2",
+    "automated",
+    "Automated ASP.NET Core [ApiController]/routing scaffolding with mandatory endpoint review.",
   ],
   aspnet_web_forms: [
     "ASP.NET Web Forms",
-    "specialist",
-    "Requires a specialist UI and event-model migration.",
+    "unsupported",
+    "Unsupported for automated migration (ViewState/Server Controls require Blazor/Razor Pages rewrite).",
   ],
   aspnet_core: [
     "ASP.NET Core",
-    "assessment_only",
-    "Already modern; framework/provider upgrade needs runtime review.",
+    "automated",
+    "Supported target-framework & package uplift to .NET 10.",
   ],
-  razor_pages: ["Razor Pages", "assessment_only", "Requires routing, model binding, and runtime review."],
+  razor_pages: [
+    "Razor Pages",
+    "automated",
+    "Supported target-framework & package uplift to .NET 10.",
+  ],
   blazor: ["Blazor", "assessment_only", "Requires component, hosting, and render-mode review."],
   windows_service: [
     "Windows Service",
@@ -76,11 +81,13 @@ export function assessProject(
         project: inventory.path,
         package: pkg.name,
         version: pkg.version,
+        recommended_version: rec.recommended_version ?? null,
         known: rec.known,
         supported: rec.supported,
         action: rec.action,
         replacement: rec.replacement,
         note: rec.note,
+        vulnerabilities: rec.vulnerabilities ?? [],
       });
     }
   }
@@ -133,7 +140,7 @@ function computeReadiness(
   const warnings = assessment.warnings.length;
   const unknownPackages = packageFindings.filter((f) => !f.known).length;
   const nonAutomated = assessment.projects.filter(
-    (p) => p.app_model !== "class_library" && p.app_model !== "console",
+    (p) => (SUPPORT_MATRIX[p.app_model] ?? "unsupported") !== "automated",
   ).length;
   const score = Math.max(
     0,

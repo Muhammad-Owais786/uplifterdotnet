@@ -1,0 +1,14 @@
+{
+  "id": "your-kaggle-username/uplifter-qlora",
+  "title": ".NET UPLIFTER QLoRA Fine-Tuning",
+  "code_file": "train_uplifter.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "your-kaggle-username/uplifter-dotnet-dataset"
+  ],
+  "kernel_sources": []
+}
